@@ -12,9 +12,102 @@ A test automation framework where tests are written in **Gherkin** (`.feature` f
 - Screenshot attached to the report and a Playwright trace saved for each failed scenario
 - HTML, JSON and JUnit reports; parallel execution and retries
 - Config through `.env` or environment variables
+- Documented BDD workflow: see [What is BDD and how does it work here?](#what-is-bdd-and-how-does-it-work-here)
 
 The example tests run against public demo sites:
 [saucedemo.com](https://www.saucedemo.com), [Playwright TodoMVC](https://demo.playwright.dev/todomvc) and [JSONPlaceholder](https://jsonplaceholder.typicode.com).
+
+## What is BDD and how does it work here?
+
+**Behaviour-Driven Development (BDD)** describes application behaviour in plain, structured English that business people, testers and developers can all read. The same text is the specification, the documentation and the automated test.
+
+### Gherkin in 60 seconds
+
+Scenarios are written in **Gherkin**, in `.feature` files:
+
+| Keyword | Meaning |
+|---|---|
+| `Feature` | The capability under test, with a short description |
+| `Background` | Steps run before every scenario in the file |
+| `Scenario` | One concrete example of behaviour |
+| `Given` / `When` / `Then` | Context, action, expected outcome (`And` / `But` continue the previous keyword) |
+| `Scenario Outline` + `Examples` | One scenario run once per row of a data table |
+| Data table / doc string | Structured input passed to a single step |
+| `@tags` | Labels used to select scenarios (`@smoke`, `@ui`, `@api`) |
+
+```gherkin
+@smoke
+Scenario: Successful login with valid credentials
+  When I log in as "standard_user" with the default password
+  Then I should see the "Products" page
+```
+
+### The tools in the stack
+
+| Piece | Role | Installed by |
+|---|---|---|
+| **Gherkin** (`.feature` files) | The human-readable scenarios (a format, not a tool) | You write them in `src/features/` |
+| **Cucumber.js** (`@cucumber/cucumber`) | The runner: parses Gherkin, matches each step to code, runs it, builds reports | `npm install` |
+| **Playwright** (`@playwright/test`) | Controls the browser and makes API calls; provides `expect` | `npm install` |
+| **Browser binaries** | The actual Chromium, Firefox and WebKit | `npx playwright install` (separate download) |
+| **TypeScript** + **ts-node** | Typed code, compiled on the fly (no build step) | `npm install` |
+| **dotenv** | Loads `.env` into environment variables | `npm install` |
+
+Note that `npm install` does not download browsers. That is a separate step, and each Playwright version needs its own browser build.
+
+### How a run flows
+
+```
+npm test
+  -> cucumber-js reads cucumber.js (config)
+       - registers ts-node so .ts files can be loaded
+       - loads src/support/*.ts and src/steps/*.ts
+       - finds src/features/*.feature
+  -> for each scenario:
+       Before hook  -> new browser context + page          (support/hooks.ts)
+       each step    -> Gherkin text matched to a step definition   (steps/*.ts)
+                       -> step calls a page object          (pages/*.ts)
+                       -> page object calls Playwright
+       After hook   -> screenshot/trace on failure, close context
+  -> formatters write reports/*.html and *.json
+```
+
+### How the pieces connect
+
+- **Step definitions** (`src/steps`) bind Gherkin sentences to code using Cucumber Expressions such as `{string}` and `{int}`:
+
+  ```ts
+  When('I log in as {string} with the default password', async function (username: string) { ... });
+  ```
+
+  A sentence with no matching definition is reported as *undefined*. One that matches several is *ambiguous*. Run `npm run test:dry` to find both without launching a browser. Steps are shared by all feature files, and the keyword (`Given`/`When`/`Then`) is not part of the match.
+- **World** (`src/support/world.ts`) is an object created fresh for every scenario and exposed as `this` inside steps (`this.page`, `this.api`). This is how steps share state within a scenario without leaking into the next one. Steps therefore use `function () {}` and not arrow functions, which have no `this`.
+- **Hooks** (`src/support/hooks.ts`) manage the lifecycle: `BeforeAll` launches the browser once, `Before` creates an isolated context per scenario, `After` captures evidence and cleans up. Tags select hooks: `@api` scenarios skip the browser entirely.
+- **Page objects** (`src/pages`) hold locators and UI actions, so steps stay short and a UI change is fixed in one place.
+
+### Configuration files
+
+| File | Purpose |
+|---|---|
+| `cucumber.js` | Where features live (`paths`), which code to load (`require`), how to load TypeScript (`requireModule: ['ts-node/register']`), and which reports to write (`format`). Also defines the `default` and `ci` profiles. |
+| `tsconfig.json` | TypeScript rules. Uses `CommonJS` modules because Cucumber loads files with `require`. |
+| `package.json` | Dependencies and the `npm run ...` shortcuts, which are named `cucumber-js` commands with flags or env vars. |
+| `.env` / `src/support/config.ts` | Runtime settings (browser, headless, URLs, credentials), read once and imported as `config`. |
+
+### Setting up the same stack from scratch
+
+```bash
+npm init -y
+npm i -D @cucumber/cucumber @playwright/test typescript ts-node @types/node dotenv
+npx playwright install chromium
+npx tsc --init        # set "module": "CommonJS", "strict": true
+# create cucumber.js with requireModule: ['ts-node/register']
+# create src/features, src/steps, src/support (world.ts + hooks.ts)
+```
+
+### Alternative: `playwright-bdd`
+
+The `playwright-bdd` package converts `.feature` files into Playwright spec files and runs them with Playwright's own runner (`npx playwright test`). That gives you Playwright's fixtures, reporter, trace viewer and sharding, at the cost of Cucumber's own formatters and tag tooling. This project uses Cucumber.js, the standard BDD runner, which executes the Gherkin directly.
 
 ## Project structure
 
@@ -178,6 +271,71 @@ HEADLESS=false SLOW_MO=500 npx cucumber-js --name "Add a single product"
 - Steps are shared across all feature files, so reuse existing phrasing where possible.
 - Keep assertions in step definitions and locators in page objects.
 - Use `this` (the `CustomWorld`) to share state between steps in one scenario. Never use module-level variables for that.
+
+## Publishing to GitHub
+
+### 1. Create an empty repository
+
+On GitHub click **New repository**, choose a name (for example `playwright-bdd-framework`) and leave it empty. Do not add a README, `.gitignore` or license, because the project already has them.
+
+### 2. Push the project
+
+From the project folder (the one containing `package.json`):
+
+```bash
+git init
+git add .
+git commit -m "Initial commit: Playwright + TypeScript BDD framework"
+git branch -M main
+git remote add origin https://github.com/<your-username>/<your-repo>.git
+git push -u origin main
+```
+
+Use the SSH URL (`git@github.com:<your-username>/<your-repo>.git`) if you have SSH keys set up. With HTTPS, GitHub asks for a username and a **personal access token** as the password, not your account password. Create one under *Settings > Developer settings > Personal access tokens*.
+
+Or with the [GitHub CLI](https://cli.github.com/), in one step:
+
+```bash
+git init && git add . && git commit -m "Initial commit"
+gh repo create <your-repo> --private --source=. --push
+```
+
+The `.gitignore` already excludes `node_modules/`, `reports/`, `test-results/` and `.env`, so only source files are uploaded. Never commit a `.env` that holds real credentials.
+
+### 3. (Optional) Run the tests on every push with GitHub Actions
+
+Create `.github/workflows/tests.yml`:
+
+```yaml
+name: BDD Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci || npm install
+      - run: npx playwright install --with-deps chromium
+      - run: npx cucumber-js --profile ci
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-reports
+          path: |
+            reports/
+            test-results/
+```
+
+Commit and push it. The results appear under the repository's **Actions** tab, and the HTML report and traces can be downloaded from the run's artifacts. For a reproducible install, run `npm install` once locally and commit the generated `package-lock.json`.
 
 ## Troubleshooting
 
